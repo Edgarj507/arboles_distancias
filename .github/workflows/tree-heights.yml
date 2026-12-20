@@ -1,0 +1,46 @@
+# Measures tree heights from public USGS lidar point clouds, a few golf courses per worker per run (tree_heights.py).
+# The receiving service accepts only runs of this workflow on main, checked by the run's own GitHub identity token.
+name: Tree heights
+
+on:
+  workflow_dispatch:
+    inputs:
+      workers:
+        description: 'How many workers to run at once (1-8)'
+        default: '8'
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: tree-heights
+  cancel-in-progress: false
+
+jobs:
+  measure:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        worker: [1, 2, 3, 4, 5, 6, 7, 8]
+    steps:
+      - name: Skip workers past the requested count
+        id: gate
+        run: echo "go=$([ ${{ matrix.worker }} -le ${{ github.event.inputs.workers || '8' }} ] && echo yes || echo no)" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        if: steps.gate.outputs.go == 'yes'
+      - uses: actions/setup-python@v5
+        if: steps.gate.outputs.go == 'yes'
+        with:
+          python-version: '3.12'
+          cache: pip
+      - if: steps.gate.outputs.go == 'yes'
+        run: pip install --quiet -r requirements.txt
+      - name: Measure courses for 50 minutes
+        if: steps.gate.outputs.go == 'yes'
+        env:
+          TREE_INGEST_URL: https://pnnmivwkkusfprduseex.supabase.co/functions/v1/tree-ingest
+        run: python tree_heights.py --minutes 50
