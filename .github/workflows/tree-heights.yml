@@ -3,6 +3,8 @@
 name: Tree heights
 
 on:
+  schedule:
+    - cron: '23 * * * *' # every hour; each run measures for 50 minutes
   workflow_dispatch:
     inputs:
       workers:
