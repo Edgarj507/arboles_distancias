@@ -4,7 +4,7 @@ name: Tree heights
 
 on:
   schedule:
-    - cron: '23 * * * *' # every hour; each run measures for 50 minutes
+    - cron: '23 7 * * *' # once a day; workers start only when courses are waiting, and a run chains the next while any remain
   workflow_dispatch:
     inputs:
       workers:
@@ -21,8 +21,27 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  measure:
+  # One small job asks how many courses are waiting, so an empty queue costs one short job rather than twenty.
+  plan:
     if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    outputs:
+      left: ${{ steps.left.outputs.left }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - run: pip install --quiet -r requirements.txt
+      - id: left
+        env:
+          TREE_INGEST_URL: https://pnnmivwkkusfprduseex.supabase.co/functions/v1/tree-ingest
+        run: echo "left=$(python tree_heights.py --left)" >> "$GITHUB_OUTPUT"
+
+  measure:
+    needs: plan
+    if: github.ref == 'refs/heads/main' && needs.plan.outputs.left != '0'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     strategy:
@@ -52,8 +71,8 @@ jobs:
 
   # Start the next run straight away while courses are still waiting (scheduled runs are often late or skipped).
   next:
-    needs: measure
-    if: always() && github.ref == 'refs/heads/main'
+    needs: [plan, measure]
+    if: always() && github.ref == 'refs/heads/main' && needs.plan.outputs.left != '0'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
