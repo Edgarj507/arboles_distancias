@@ -1,0 +1,39 @@
+# Counts what OpenStreetMap draws on each golf course in a few states (tools/hole_survey.py). Counts only, no names.
+name: Hole survey
+on:
+  workflow_dispatch:
+    inputs:
+      states:
+        description: 'US states, comma separated (Geofabrik names)'
+        default: 'michigan,ohio,florida,texas'
+permissions:
+  contents: read
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      states: ${{ steps.s.outputs.states }}
+    steps:
+      - id: s
+        env:
+          STATES: ${{ github.event.inputs.states }}
+        run: echo "states=$(printf '%s' "$STATES" | tr -cd 'a-z,-' | python3 -c 'import sys,json;print(json.dumps([s for s in sys.stdin.read().split(",") if s][:12]))')" >> "$GITHUB_OUTPUT"
+  survey:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        state: ${{ fromJson(needs.plan.outputs.states) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install --quiet osmium==4.4.0 shapely==2.2.0
+      - name: Download the state
+        run: curl --fail --silent --show-error --location --retry 6 --retry-delay 30 --retry-connrefused --retry-all-errors -o state.osm.pbf "https://download.geofabrik.de/north-america/us/${{ matrix.state }}-latest.osm.pbf"
+      - run: python3 course_copy/build_course_copy.py state.osm.pbf courses.ndjson.gz --state "${{ matrix.state }}"
+      - name: Count
+        run: python3 tools/hole_survey.py courses.ndjson.gz
