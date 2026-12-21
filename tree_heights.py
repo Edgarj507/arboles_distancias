@@ -31,6 +31,7 @@ FILL_M = 40           # ground under trees is taken from the nearest bare ground
 MAX_CELLS = 48_000_000   # at 0.5 m: about 12 km2, far more than any course
 DENSE = 8                # ground returns per m2 for 0.5 m ground everywhere
 GREEN_PAD_M = 10         # 0.5 m ground this far around each green
+WATER_REACH_M = 40       # a cell with no return is known (water) only this close to some return
 GROUND, WATER = 2, 9
 VEGETATION = (1, 3, 4, 5)  # never classified, low, medium and high vegetation; not buildings (6) or noise (7, 18)
 SCALE, NODATA, TOP = 4, 255, 63.5
@@ -163,6 +164,8 @@ def course_map(w, s, e, n, projects, greens=()):
     found = sorted((p for p in projects if p[1].intersects(area)), key=lambda p: -year_of(p[0]))[:3]
     trees = np.full((ny // 2, nx // 2), np.nan)
     fine = np.full((ny, nx), np.nan)
+    got_ground = np.zeros((ny, nx), bool)   # a ground return fell in the 0.5 m cell, before any filling
+    got_any = np.zeros((ny, nx), bool)      # any return at all fell in it
     used, hits, seen_cells = [], 0, 0
     for name, _ in found:
         try:
@@ -170,6 +173,8 @@ def course_map(w, s, e, n, projects, greens=()):
         except Exception:
             continue
         ground, top, seen, h = measure(ept, bx, cell, (ny, nx))
+        got_ground |= np.isfinite(ground)
+        got_any |= seen
         g05 = fill_ground(ground, FILL_M * 2)
         g1 = fill_ground(halve(ground, np.min), FILL_M)
         top1, seen1 = halve(top, np.max), halve(seen, np.max)
@@ -188,7 +193,8 @@ def course_map(w, s, e, n, projects, greens=()):
             break
     cover = float((~np.isnan(trees)).mean())
     density = hits / max(seen_cells * 0.25, 1)          # ground returns per square metre where we have points
-    out = {'trees': (trees, bx, k), 'used': used, 'cover': cover, 'density': round(density, 1)}
+    out = {'trees': (trees, bx, k), 'used': used, 'cover': cover, 'density': round(density, 1),
+           'water': (water_map(got_ground, got_any), bx, k)}
     if density >= DENSE:
         out['ground'] = (fine, bx, cell)
     else:
@@ -198,6 +204,16 @@ def course_map(w, s, e, n, projects, greens=()):
             if mask.any():
                 out['greens'] = (np.where(mask, fine, np.nan), bx, cell)
     return out
+
+
+def water_map(got_ground, got_any):
+    """1 m: 2 where a ground return came back, 1 where none did (water sends almost none back), 0 = unknown (more than
+    WATER_REACH_M from any return, outside the survey). From 0.5 m cells: a 1 m cell has ground when any of its four does."""
+    ny, nx = got_ground.shape
+    g1 = got_ground.reshape(ny // 2, 2, nx // 2, 2).any(axis=(1, 3))
+    a1 = got_any.reshape(ny // 2, 2, nx // 2, 2).any(axis=(1, 3))
+    known = ndimage.distance_transform_edt(~a1) <= WATER_REACH_M
+    return np.where(~known, 0, np.where(g1, 2, 1)).astype(np.uint8)
 
 
 def green_mask(greens, bx, cell, shape_):
@@ -231,6 +247,11 @@ def ground_bytes(g, bx, cell):
     base = float(np.floor(np.nanmin(g))) if np.isfinite(g).any() else 0.0
     data = np.where(np.isnan(g), 0, np.clip(np.round((g - base) * 100) + 1, 1, 65535)).astype(np.uint16)
     return write_tiff(data, bx, cell, 0, 2, {'BASE_M': f'{base:.2f}', 'SCALE_M': '0.01'})
+
+
+def water_bytes(w, bx, cell):
+    """No-ground-return map: one byte a pixel, 2 = ground return, 1 = none, 0 = unknown."""
+    return write_tiff(w, bx, cell, 0, 2)
 
 
 def write_tiff(data, bx, cell, nodata, predictor, tags=None):
@@ -313,6 +334,10 @@ def main():
             svc.call(params={'course': j['course_id'], 'kind': 'ground'}, data=ground_bytes(*m['ground']))
             if 'greens' in m:
                 svc.call(params={'course': j['course_id'], 'kind': 'greens'}, data=ground_bytes(*m['greens']))
+            try:  # the water map is extra: a refusal never fails the course
+                svc.call(params={'course': j['course_id'], 'kind': 'water'}, data=water_bytes(*m['water']))
+            except Exception:
+                pass
             svc.call(params={'course': j['course_id'], 'project': used[0], 'year': year_of(used[0]), 'cover': round(cover, 3)},
                      data=tiff_bytes(*m['trees']))
             done += 1
