@@ -42,11 +42,13 @@ jobs:
           cache: pip
       - if: steps.gate.outputs.go == 'yes'
         run: pip install --quiet -r requirements.txt
-      - name: Measure courses for 50 minutes
+      - name: Measure courses for 50 minutes, three at a time
         if: steps.gate.outputs.go == 'yes'
         env:
           TREE_INGEST_URL: https://pnnmivwkkusfprduseex.supabase.co/functions/v1/tree-ingest
-        run: python tree_heights.py --minutes 50
+        run: |
+          for i in 1 2 3; do python tree_heights.py --minutes 50 & done
+          wait
 
   # Start the next run straight away while courses are still waiting (scheduled runs are often late or skipped).
   next:

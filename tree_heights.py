@@ -279,14 +279,23 @@ class Service:
         return r.json()['value']
 
     def call(self, body=None, params=None, data=None):
-        headers = {'Authorization': 'Bearer ' + self.token()}
-        if data is not None:
-            headers['Content-Type'] = 'image/tiff'
-            r = session.post(self.url + '?' + urllib.parse.urlencode(params), data=data, headers=headers, timeout=120)
-        else:
-            r = session.post(self.url, json=body, headers=headers, timeout=60)
-        r.raise_for_status()
-        return r.json()
+        # A dropped connection or a busy server is tried again (four tries) rather than ending the worker.
+        for attempt in range(4):
+            try:
+                headers = {'Authorization': 'Bearer ' + self.token()}
+                if data is not None:
+                    headers['Content-Type'] = 'image/tiff'
+                    r = session.post(self.url + '?' + urllib.parse.urlencode(params), data=data, headers=headers, timeout=120)
+                else:
+                    r = session.post(self.url, json=body, headers=headers, timeout=60)
+                if r.status_code >= 500 and attempt < 3:
+                    raise requests.ConnectionError(f'server {r.status_code}')
+                r.raise_for_status()
+                return r.json()
+            except (requests.ConnectionError, requests.Timeout):
+                if attempt == 3:
+                    raise
+                time.sleep(5 * 2 ** attempt)
 
 
 def main():
@@ -319,7 +328,11 @@ def main():
     svc = Service(os.environ['TREE_INGEST_URL'])
     stop, done, none, failed = time.time() + a.minutes * 60, 0, 0, 0
     while time.time() < stop:
-        jobs = svc.call({'action': 'next', 'n': 1})['jobs']
+        try:
+            jobs = svc.call({'action': 'next', 'n': 1})['jobs']
+        except Exception:
+            time.sleep(30)
+            continue
         if not jobs:
             break
         j = jobs[0]
