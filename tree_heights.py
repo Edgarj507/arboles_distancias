@@ -205,7 +205,11 @@ def main():
     ap.add_argument('--minutes', type=float, default=50)
     ap.add_argument('--box', type=float, nargs=4, metavar=('W', 'S', 'E', 'N'))
     ap.add_argument('--out')
+    ap.add_argument('--left', action='store_true', help='print how many courses are still waiting')
     a = ap.parse_args()
+    if a.left:
+        print(Service(os.environ['TREE_INGEST_URL']).call({'action': 'left'})['left'])
+        return
     projects = [(f['properties']['name'], shape(f['geometry'])) for f in json.loads(get(PROJECT_LIST))['features']]
     if a.box:
         t = time.time()

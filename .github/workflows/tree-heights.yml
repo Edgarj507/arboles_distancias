@@ -8,12 +8,13 @@ on:
   workflow_dispatch:
     inputs:
       workers:
-        description: 'How many workers to run at once (1-8)'
-        default: '8'
+        description: 'How many workers to run at once (1-20)'
+        default: '20'
 
 permissions:
   contents: read
   id-token: write
+  actions: write # to start the next run while courses remain
 
 concurrency:
   group: tree-heights
@@ -27,11 +28,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        worker: [1, 2, 3, 4, 5, 6, 7, 8]
+        worker: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]
     steps:
       - name: Skip workers past the requested count
         id: gate
-        run: echo "go=$([ ${{ matrix.worker }} -le ${{ github.event.inputs.workers || '8' }} ] && echo yes || echo no)" >> "$GITHUB_OUTPUT"
+        run: echo "go=$([ ${{ matrix.worker }} -le ${{ github.event.inputs.workers || '20' }} ] && echo yes || echo no)" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v4
         if: steps.gate.outputs.go == 'yes'
       - uses: actions/setup-python@v5
@@ -46,3 +47,23 @@ jobs:
         env:
           TREE_INGEST_URL: https://pnnmivwkkusfprduseex.supabase.co/functions/v1/tree-ingest
         run: python tree_heights.py --minutes 50
+
+  # Start the next run straight away while courses are still waiting (scheduled runs are often late or skipped).
+  next:
+    needs: measure
+    if: always() && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install --quiet requests==2.34.2 shapely==2.2.0 numpy==2.4.6 scipy==1.17.1 "laspy[lazrs]==2.7.0" rasterio==1.4.4
+      - name: Start the next run if courses remain
+        env:
+          TREE_INGEST_URL: https://pnnmivwkkusfprduseex.supabase.co/functions/v1/tree-ingest
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          LEFT=$(python tree_heights.py --left)
+          echo "courses waiting: $LEFT"
+          if [ "$LEFT" -gt 0 ]; then gh workflow run tree-heights.yml --ref main -f workers=20; fi
