@@ -55,7 +55,7 @@ jobs:
           python-version: '3.12'
       - run: pip install --quiet osmium==4.4.0 shapely==2.2.0
       - name: Download the state's OpenStreetMap extract
-        run: curl --fail --silent --show-error --location --retry 4 --retry-delay 20 -o state.osm.pbf "https://download.geofabrik.de/$(case "${{ matrix.state }}" in */*) echo "${{ matrix.state }}";; *) echo "north-america/us/${{ matrix.state }}";; esac)-latest.osm.pbf"
+        run: curl --fail --silent --show-error --location --retry 6 --retry-delay 30 --retry-connrefused --retry-all-errors -o state.osm.pbf "https://download.geofabrik.de/$(case "${{ matrix.state }}" in */*) echo "${{ matrix.state }}";; *) echo "north-america/us/${{ matrix.state }}";; esac)-latest.osm.pbf"
       - name: Build the course copy
         run: python3 course_copy/build_course_copy.py state.osm.pbf courses.ndjson.gz --state "$(basename "${{ matrix.state }}")"
       - name: Send it to our database
