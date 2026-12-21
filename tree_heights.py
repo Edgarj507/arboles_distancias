@@ -28,7 +28,9 @@ AUDIENCE = 'exclusive-golf-tree-ingest'
 R = 6378137.0
 PAD_M = 60            # read this far past the course's outline
 FILL_M = 40           # ground under trees is taken from the nearest bare ground up to this far away
-MAX_CELLS = 16_000_000
+MAX_CELLS = 48_000_000   # at 0.5 m: about 12 km2, far more than any course
+DENSE = 8                # ground returns per m2 for 0.5 m ground everywhere
+GREEN_PAD_M = 10         # 0.5 m ground this far around each green
 GROUND, WATER = 2, 9
 VEGETATION = (1, 3, 4, 5)  # never classified, low, medium and high vegetation; not buildings (6) or noise (7, 18)
 SCALE, NODATA, TOP = 4, 255, 63.5
@@ -103,11 +105,12 @@ class Ept:
 
 
 def measure(ept, bx, cell, shape_):
-    """Highest vegetation and lowest ground in each cell, and whether any point fell in it."""
+    """Per cell: highest vegetation return, lowest ground return, ground returns counted, and whether any point fell in it."""
     ny, nx = shape_
     ground = np.full(nx * ny, np.inf)
     top = np.full(nx * ny, -np.inf)
     seen = np.zeros(nx * ny, bool)
+    hits = 0
     for x, y, z, c in ept.chunks(bx):
         col = ((x - bx[0]) // cell).astype(np.int64)
         row = ((bx[3] - y) // cell).astype(np.int64)
@@ -115,66 +118,131 @@ def measure(ept, bx, cell, shape_):
         idx, z, c = row[ok] * nx + col[ok], z[ok], c[ok]
         seen[idx] = True
         g = c == GROUND
+        hits += int(g.sum())
         np.minimum.at(ground, idx[g], z[g])
         v = np.isin(c, VEGETATION)
         np.maximum.at(top, idx[v], z[v])
-    return ground.reshape(ny, nx), top.reshape(ny, nx), seen.reshape(ny, nx)
+    return ground.reshape(ny, nx), top.reshape(ny, nx), seen.reshape(ny, nx), hits
 
 
-def heights(ground, top, seen):
-    """Tree height per cell in metres; NaN where nothing was measured."""
+def fill_ground(ground, cells):
+    """Bare ground everywhere it can be trusted: under trees, the nearest bare ground up to `cells` cells away."""
     g = np.where(np.isfinite(ground), ground, np.nan)
     if np.isnan(g).all():
-        return np.full(g.shape, np.nan)
+        return g
     dist, (iy, ix) = ndimage.distance_transform_edt(np.isnan(g), return_indices=True)
     filled = g[iy, ix]
-    filled[dist > FILL_M] = np.nan
-    h = np.where(np.isfinite(top), top - filled, 0.0)
-    h = np.clip(h, 0, TOP)
-    h[~seen | np.isnan(filled)] = np.nan
-    return h
+    filled[dist > cells] = np.nan
+    return filled
 
 
-def course_map(w, s, e, n, projects):
-    """The course's tree-height map, newest survey first, older ones filling what it missed."""
+def halve(a, how):
+    """Two-by-two blocks of a fine grid into one cell (the grid is trimmed to even sizes)."""
+    ny, nx = (a.shape[0] // 2) * 2, (a.shape[1] // 2) * 2
+    b = a[:ny, :nx].reshape(ny // 2, 2, nx // 2, 2)
+    with np.errstate(all='ignore'):
+        return how(how(b, axis=3), axis=1)
+
+
+def course_map(w, s, e, n, projects, greens=()):
+    """The course's maps, newest survey first, older ones filling what it missed:
+    tree heights at 1 m; ground at 0.5 m where the survey is dense enough (DENSE ground returns per m2), else 1 m;
+    and ground at 0.5 m on the greens whatever the survey."""
     lat = (s + n) / 2
     k = 1 / math.cos(math.radians(lat))      # Web Mercator units per ground metre here
     pad = PAD_M / 111_320
     x0, y0 = merc(w - pad / math.cos(math.radians(lat)), s - pad)
     x1, y1 = merc(e + pad / math.cos(math.radians(lat)), n + pad)
-    cell = k
+    cell = k / 2                             # read at 0.5 m
     nx, ny = int(math.ceil((x1 - x0) / cell)), int(math.ceil((y1 - y0) / cell))
+    nx, ny = nx + nx % 2, ny + ny % 2
     if nx * ny > MAX_CELLS:
         raise ValueError('course area too large')
     bx = (x0, y0, x0 + nx * cell, y0 + ny * cell)
     area = shape_box(w, s, e, n)
     found = sorted((p for p in projects if p[1].intersects(area)), key=lambda p: -year_of(p[0]))[:3]
-    out, used = np.full((ny, nx), np.nan), []
+    trees = np.full((ny // 2, nx // 2), np.nan)
+    fine = np.full((ny, nx), np.nan)
+    used, hits, seen_cells = [], 0, 0
     for name, _ in found:
         try:
             ept = Ept(name)
         except Exception:
             continue
-        h = heights(*measure(ept, bx, cell, (ny, nx)))
-        new = np.isnan(out) & ~np.isnan(h)
+        ground, top, seen, h = measure(ept, bx, cell, (ny, nx))
+        g05 = fill_ground(ground, FILL_M * 2)
+        g1 = fill_ground(halve(ground, np.min), FILL_M)
+        top1, seen1 = halve(top, np.max), halve(seen, np.max)
+        t = np.clip(np.where(np.isfinite(top1), top1 - g1, 0.0), 0, TOP)
+        t[~seen1 | np.isnan(g1)] = np.nan
+        new = np.isnan(trees) & ~np.isnan(t)
         if new.any():
-            out[new] = h[new]
+            trees[new] = t[new]
             used.append(name)
-        if np.isnan(out).mean() < 0.05:
+            hits += h
+            seen_cells += int(seen.sum())
+        g05[~seen] = np.nan
+        newg = np.isnan(fine) & ~np.isnan(g05)
+        fine[newg] = g05[newg]
+        if np.isnan(trees).mean() < 0.05:
             break
-    cover = float((~np.isnan(out)).mean())
-    return out, bx, cell, used, cover
+    cover = float((~np.isnan(trees)).mean())
+    density = hits / max(seen_cells * 0.25, 1)          # ground returns per square metre where we have points
+    out = {'trees': (trees, bx, k), 'used': used, 'cover': cover, 'density': round(density, 1)}
+    if density >= DENSE:
+        out['ground'] = (fine, bx, cell)
+    else:
+        out['ground'] = (halve(fine, np.nanmean), bx, k)
+        if greens:
+            mask = green_mask(greens, bx, cell, fine.shape)
+            if mask.any():
+                out['greens'] = (np.where(mask, fine, np.nan), bx, cell)
+    return out
+
+
+def green_mask(greens, bx, cell, shape_):
+    """Cells inside a green or within GREEN_PAD_M of it."""
+    from shapely.geometry import Polygon
+    from shapely import contains_xy
+    ny, nx = shape_
+    mask = np.zeros(shape_, bool)
+    cy, cx = np.mgrid[0:ny, 0:nx]
+    xs, ys = bx[0] + (cx + 0.5) * cell, bx[3] - (cy + 0.5) * cell
+    for ring in greens:
+        if len(ring) < 3:
+            continue
+        lat = ring[0][0]
+        poly = Polygon([merc(lng, la) for la, lng in ring]).buffer(GREEN_PAD_M / math.cos(math.radians(lat)))
+        a, b, c, d = poly.bounds
+        win = (xs >= a) & (xs <= c) & (ys >= b) & (ys <= d)
+        if win.any():
+            mask[win] |= contains_xy(poly, xs[win], ys[win])
+    return mask
 
 
 def tiff_bytes(h, bx, cell):
+    """Tree heights: one byte a pixel, quarter metres, 255 = not measured."""
     data = np.where(np.isnan(h), NODATA, np.round(h * SCALE)).astype(np.uint8)
+    return write_tiff(data, bx, cell, NODATA, 2)
+
+
+def ground_bytes(g, bx, cell):
+    """Ground heights: centimetres above BASE_M (in the file's metadata), plus one; 0 = not measured."""
+    base = float(np.floor(np.nanmin(g))) if np.isfinite(g).any() else 0.0
+    data = np.where(np.isnan(g), 0, np.clip(np.round((g - base) * 100) + 1, 1, 65535)).astype(np.uint16)
+    return write_tiff(data, bx, cell, 0, 2, {'BASE_M': f'{base:.2f}', 'SCALE_M': '0.01'})
+
+
+def write_tiff(data, bx, cell, nodata, predictor, tags=None):
     mem = io.BytesIO()
-    profile = dict(driver='GTiff', width=data.shape[1], height=data.shape[0], count=1, dtype='uint8', nodata=NODATA,
+    profile = dict(driver='GTiff', width=data.shape[1], height=data.shape[0], count=1, dtype=data.dtype.name, nodata=nodata,
                    crs='EPSG:3857', transform=from_origin(bx[0], bx[3], cell, cell),
-                   tiled=True, blockxsize=256, blockysize=256, compress='deflate', predictor=2)
+                   tiled=True, blockxsize=256, blockysize=256, compress='deflate', predictor=predictor)
     with rasterio.MemoryFile() as f:
         with f.open(**profile) as ds:
             ds.write(data, 1)
+            if tags:
+                ds.update_tags(**tags)
         mem.write(f.read())
     return mem.getvalue()
 
@@ -213,10 +281,19 @@ def main():
     projects = [(f['properties']['name'], shape(f['geometry'])) for f in json.loads(get(PROJECT_LIST))['features']]
     if a.box:
         t = time.time()
-        h, bx, cell, used, cover = course_map(*a.box, projects)
+        m = course_map(*a.box, projects)
+        sizes = {}
         if a.out:
-            open(a.out, 'wb').write(tiff_bytes(h, bx, cell))
-        print(f'{h.shape[1]} x {h.shape[0]} m, measured {cover:.0%}, surveys {used}, {time.time() - t:.0f} s')
+            files = {'': tiff_bytes(*m['trees'])}
+            files['.ground'] = ground_bytes(*m['ground'])
+            if 'greens' in m:
+                files['.greens'] = ground_bytes(*m['greens'])
+            for suffix, b in files.items():
+                open(a.out.replace('.tif', suffix + '.tif'), 'wb').write(b)
+                sizes[suffix or 'trees'] = round(len(b) / 1e6, 2)
+        h = m['trees'][0]
+        print(f"{h.shape[1]} x {h.shape[0]} m, measured {m['cover']:.0%}, {m['density']} ground pts/m2, "
+              f"ground at {'0.5' if m['ground'][2] < m['trees'][2] else '1'} m, surveys {m['used']}, MB {sizes}, {time.time() - t:.0f} s")
         return
     svc = Service(os.environ['TREE_INGEST_URL'])
     stop, done, none, failed = time.time() + a.minutes * 60, 0, 0, 0
@@ -226,13 +303,18 @@ def main():
             break
         j = jobs[0]
         try:
-            h, bx, cell, used, cover = course_map(j['w'], j['s'], j['e'], j['n'], projects)
+            m = course_map(j['w'], j['s'], j['e'], j['n'], projects, j.get('greens') or ())
+            used, cover = m['used'], m['cover']
             if cover < 0.05:
                 svc.call({'action': 'finish', 'course_id': j['course_id'], 'state': 'none', 'note': 'no point cloud here'})
                 none += 1
                 continue
+            # Ground first: the tree file finishes the course.
+            svc.call(params={'course': j['course_id'], 'kind': 'ground'}, data=ground_bytes(*m['ground']))
+            if 'greens' in m:
+                svc.call(params={'course': j['course_id'], 'kind': 'greens'}, data=ground_bytes(*m['greens']))
             svc.call(params={'course': j['course_id'], 'project': used[0], 'year': year_of(used[0]), 'cover': round(cover, 3)},
-                     data=tiff_bytes(h, bx, cell))
+                     data=tiff_bytes(*m['trees']))
             done += 1
         except Exception as err:  # the course goes back in line; after three tries it is left as failed
             failed += 1
