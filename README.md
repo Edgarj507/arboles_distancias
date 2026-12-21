@@ -17,3 +17,8 @@ python tree_heights.py --box -96.01 41.00 -96.00 41.01 --out trees.tif
 The output is a GeoTIFF in Web Mercator, one byte per pixel: height in quarter metres, 255 where nothing was measured.
 
 The point clouds are public-domain data from the U.S. Geological Survey 3D Elevation Program.
+
+## Course copy
+
+`course_copy/` builds a copy of OpenStreetMap's golf data from the Geofabrik country extracts
+(`.github/workflows/osm-course-copy.yml`). OpenStreetMap data is © OpenStreetMap contributors, ODbL.

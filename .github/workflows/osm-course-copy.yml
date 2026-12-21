@@ -1,0 +1,62 @@
+# A copy of OpenStreetMap's golf data, country by country, refreshed weekly (monthly for the REST list).
+# See course_copy/build_course_copy.py. OpenStreetMap data is (c) OpenStreetMap contributors, ODbL.
+name: OpenStreetMap course copy
+
+on:
+  schedule:
+    - cron: '17 9 * * 1' # Mondays 09:17 UTC
+  workflow_dispatch:
+    inputs:
+      states:
+        description: 'States to refresh (Geofabrik names, space separated), "priority" for the warm states, "all", "world" for the countries outside the US, \"rest\" for the rest of the world, \"more\" for the lidar places plus the rest, or Geofabrik paths such as asia/japan'
+        default: all
+
+permissions:
+  contents: read
+  id-token: write # the run's own signed identity, checked by the receiver (no stored password)
+
+concurrency:
+  group: osm-course-copy
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      states: ${{ steps.pick.outputs.states }}
+    steps:
+      - id: pick
+        env:
+          WANT: ${{ github.event.inputs.states || 'all' }}
+        run: |
+          ALL="alabama alaska arizona arkansas california colorado connecticut delaware district-of-columbia florida georgia hawaii idaho illinois indiana iowa kansas kentucky louisiana maine maryland massachusetts michigan minnesota mississippi missouri montana nebraska nevada new-hampshire new-jersey new-mexico new-york north-carolina north-dakota ohio oklahoma oregon pennsylvania rhode-island south-carolina south-dakota tennessee texas utah vermont virginia washington west-virginia wisconsin wyoming"
+          WARM="kentucky ohio texas nevada california florida minnesota alabama arizona georgia hawaii louisiana mississippi new-mexico north-carolina south-carolina"
+          LIDAR="north-america/us/puerto-rico north-america/us/us-virgin-islands australia-oceania/new-zealand australia-oceania/australia europe/estonia europe/latvia europe/lithuania europe/slovenia europe/luxembourg"
+          WORLD="$LIDAR asia/japan asia/malaysia-singapore-brunei asia/vietnam north-america/canada north-america/mexico europe/great-britain europe/ireland-and-northern-ireland europe/germany europe/france europe/spain europe/portugal europe/italy europe/netherlands europe/belgium europe/switzerland europe/austria europe/denmark europe/sweden europe/norway europe/finland europe/poland europe/czech-republic"
+          REST="europe/hungary europe/slovakia europe/croatia europe/greece europe/turkey europe/cyprus europe/bulgaria europe/romania europe/iceland europe/malta europe/serbia europe/ukraine europe/isle-of-man europe/guernsey-jersey europe/monaco europe/andorra europe/liechtenstein europe/bosnia-herzegovina europe/montenegro europe/macedonia europe/albania europe/moldova europe/belarus europe/kosovo europe/faroe-islands europe/azores asia/south-korea asia/china asia/taiwan asia/thailand asia/philippines asia/indonesia asia/india asia/gcc-states asia/israel-and-palestine asia/cambodia asia/laos asia/sri-lanka asia/pakistan asia/bangladesh asia/nepal asia/mongolia asia/kazakhstan asia/jordan asia/lebanon asia/myanmar asia/uzbekistan asia/iran asia/maldives africa/south-africa africa/morocco africa/egypt africa/kenya africa/mauritius africa/namibia africa/zimbabwe africa/zambia africa/nigeria africa/ghana africa/tunisia africa/tanzania africa/botswana africa/uganda africa/algeria africa/senegal-and-gambia africa/ivory-coast africa/ethiopia africa/madagascar africa/mozambique africa/malawi africa/rwanda africa/seychelles africa/cape-verde africa/canary-islands south-america/argentina south-america/brazil south-america/chile south-america/colombia south-america/peru south-america/uruguay south-america/ecuador south-america/paraguay south-america/venezuela south-america/bolivia central-america/costa-rica central-america/panama central-america/guatemala central-america/honduras central-america/nicaragua central-america/el-salvador central-america/belize central-america/bahamas central-america/jamaica central-america/cuba central-america/haiti-and-domrep north-america/greenland australia-oceania/fiji australia-oceania/new-caledonia australia-oceania/papua-new-guinea australia-oceania/polynesie-francaise russia"
+          if [ "$GITHUB_EVENT_NAME" = "schedule" ] && [ "$(date -u +%d)" -le 7 ]; then MONTHLY="$REST"; else MONTHLY=""; fi
+          if [ "$WANT" = "all" ]; then LIST="$ALL $WORLD $MONTHLY"; elif [ "$WANT" = "rest" ]; then LIST="$REST"; elif [ "$WANT" = "more" ]; then LIST="$LIDAR $REST"; elif [ "$WANT" = "priority" ]; then LIST="$WARM"; elif [ "$WANT" = "world" ]; then LIST="$WORLD";
+          else LIST=$(for s in $WANT; do case " $ALL " in *" $s "*) echo "$s";; esac; echo "$s" | grep -E '^[a-z-]{2,40}(/[a-z-]{2,40}){1,2}$' || true; done); fi
+          echo "states=$(printf '%s\n' $LIST | jq -R . | jq -sc .)" >> "$GITHUB_OUTPUT"
+  copy:
+    needs: plan
+    if: github.ref == 'refs/heads/main' && needs.plan.outputs.states != '[]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      max-parallel: 6
+      matrix:
+        state: ${{ fromJson(needs.plan.outputs.states) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install --quiet osmium==4.4.0 shapely==2.2.0
+      - name: Download the state's OpenStreetMap extract
+        run: curl --fail --silent --show-error --location --retry 4 --retry-delay 20 -o state.osm.pbf "https://download.geofabrik.de/$(case "${{ matrix.state }}" in */*) echo "${{ matrix.state }}";; *) echo "north-america/us/${{ matrix.state }}";; esac)-latest.osm.pbf"
+      - name: Build the course copy
+        run: python3 course_copy/build_course_copy.py state.osm.pbf courses.ndjson.gz --state "$(basename "${{ matrix.state }}")"
+      - name: Send it to our database
+        run: python3 course_copy/upload_course_copy.py courses.ndjson.gz "https://pnnmivwkkusfprduseex.supabase.co/functions/v1/osm-ingest"
