@@ -268,11 +268,36 @@ def write_tiff(data, bx, cell, nodata, predictor, tags=None):
     return mem.getvalue()
 
 
+def own_token(path):
+    """A ten-minute identity token signed with this computer's own key (see --new-key), for running outside GitHub."""
+    import jwt
+    name = os.path.splitext(os.path.basename(path))[0]
+    now = int(time.time())
+    with open(path, 'rb') as f:
+        return jwt.encode({'iss': 'golfer-os-scanner', 'sub': name, 'aud': AUDIENCE, 'iat': now, 'exp': now + 300},
+                          f.read(), algorithm='ES256', headers={'kid': name})
+
+
+def new_key(path):
+    """Makes this computer's signing key (readable only by you) and prints the public half, which is safe to share."""
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from jwt.algorithms import ECAlgorithm
+    key = ec.generate_private_key(ec.SECP256R1())
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, 'wb') as f:
+        f.write(key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
+    pub = ECAlgorithm.to_jwk(key.public_key(), as_dict=True)
+    print(json.dumps({os.path.splitext(os.path.basename(path))[0]: {k: pub[k] for k in ('kty', 'crv', 'x', 'y')}}))
+
+
 class Service:
     def __init__(self, url):
         self.url = url
 
     def token(self):
+        if os.environ.get('SCANNER_KEY'):
+            return own_token(os.environ['SCANNER_KEY'])
         q = os.environ['ACTIONS_ID_TOKEN_REQUEST_URL'] + '&audience=' + AUDIENCE
         r = session.get(q, headers={'Authorization': 'Bearer ' + os.environ['ACTIONS_ID_TOKEN_REQUEST_TOKEN']}, timeout=30)
         r.raise_for_status()
@@ -304,7 +329,10 @@ def main():
     ap.add_argument('--box', type=float, nargs=4, metavar=('W', 'S', 'E', 'N'))
     ap.add_argument('--out')
     ap.add_argument('--left', action='store_true', help='print how many courses are still waiting')
+    ap.add_argument('--new-key', metavar='NAME.pem', help='make a signing key for this computer and print its public half')
     a = ap.parse_args()
+    if a.new_key:
+        return new_key(a.new_key)
     if a.left:
         print(Service(os.environ['TREE_INGEST_URL']).call({'action': 'left'})['left'])
         return

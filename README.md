@@ -20,5 +20,14 @@ The point clouds are public-domain data from the U.S. Geological Survey 3D Eleva
 
 ## Course copy
 
+It normally runs as a GitHub Actions workflow, which signs in with the run's own identity. It can also run on any
+computer: `python tree_heights.py --new-key NAME.pem` makes that computer's signing key and prints the public half,
+which the receiving service has to list first. Keep the `.pem` file private and never commit it. Then:
+
+```
+pip install -r requirements.txt
+SCANNER_KEY=NAME.pem TREE_INGEST_URL=<service address> python tree_heights.py --minutes 600
+```
+
 `course_copy/` builds a copy of OpenStreetMap's golf data from the Geofabrik country extracts
 (`.github/workflows/osm-course-copy.yml`). OpenStreetMap data is © OpenStreetMap contributors, ODbL.
