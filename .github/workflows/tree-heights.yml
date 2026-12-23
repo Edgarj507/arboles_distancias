@@ -3,13 +3,16 @@
 name: Tree heights
 
 on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/tree-heights.yml']
   schedule:
     - cron: '23 * * * *' # hourly; workers start only when courses are waiting, and a run chains the next while any remain
   workflow_dispatch:
     inputs:
       workers:
-        description: 'How many workers to run at once (1-20)'
-        default: '20'
+        description: 'How many workers to run at once (1-30)'
+        default: '30'
 
 permissions:
   contents: read
@@ -38,11 +41,11 @@ jobs:
       - id: left
         env:
           TREE_INGEST_URL: https://pnnmivwkkusfprduseex.supabase.co/functions/v1/tree-ingest
-          LIMIT: ${{ inputs.workers || '20' }}
+          LIMIT: ${{ inputs.workers || '30' }}
         run: |
           set -euo pipefail
           left=$(python tree_heights.py --left)
-          [[ "$left" =~ ^[0-9]+$ && "$LIMIT" =~ ^([1-9]|1[0-9]|20)$ ]]
+          [[ "$left" =~ ^[0-9]+$ && "$LIMIT" =~ ^([1-9]|[12][0-9]|30)$ ]]
           echo "left=$left" >> "$GITHUB_OUTPUT"
           python -c 'import json,sys; print("workers="+json.dumps(list(range(1, 1+min(int(sys.argv[1]), (int(sys.argv[2])+2)//3)))))' "$LIMIT" "$left" >> "$GITHUB_OUTPUT"
 
@@ -89,7 +92,7 @@ jobs:
       - name: Start the next run if courses remain
         env:
           TREE_INGEST_URL: https://pnnmivwkkusfprduseex.supabase.co/functions/v1/tree-ingest
-          LIMIT: ${{ inputs.workers || '20' }}
+          LIMIT: ${{ inputs.workers || '30' }}
           BEFORE: ${{ needs.plan.outputs.left }}
           GH_TOKEN: ${{ github.token }}
         run: |
