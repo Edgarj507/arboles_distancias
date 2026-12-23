@@ -3,11 +3,8 @@
 name: Tree heights
 
 on:
-  push:
-    branches: [main]
-    paths: ['.github/workflows/tree-heights.yml']
   schedule:
-    - cron: '23 7 * * *' # once a day; workers start only when courses are waiting, and a run chains the next while any remain
+    - cron: '23 * * * *' # hourly; workers start only when courses are waiting, and a run chains the next while any remain
   workflow_dispatch:
     inputs:
       workers:
