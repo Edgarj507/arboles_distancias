@@ -3,6 +3,9 @@
 name: Tree heights
 
 on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/tree-heights.yml']
   schedule:
     - cron: '23 7 * * *' # once a day; workers start only when courses are waiting, and a run chains the next while any remain
   workflow_dispatch:
@@ -27,6 +30,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       left: ${{ steps.left.outputs.left }}
+      workers: ${{ steps.left.outputs.workers }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -37,7 +41,13 @@ jobs:
       - id: left
         env:
           TREE_INGEST_URL: https://pnnmivwkkusfprduseex.supabase.co/functions/v1/tree-ingest
-        run: echo "left=$(python tree_heights.py --left)" >> "$GITHUB_OUTPUT"
+          LIMIT: ${{ inputs.workers || '20' }}
+        run: |
+          set -euo pipefail
+          left=$(python tree_heights.py --left)
+          [[ "$left" =~ ^[0-9]+$ && "$LIMIT" =~ ^([1-9]|1[0-9]|20)$ ]]
+          echo "left=$left" >> "$GITHUB_OUTPUT"
+          python -c 'import json,sys; print("workers="+json.dumps(list(range(1, 1+min(int(sys.argv[1]), (int(sys.argv[2])+2)//3)))))' "$LIMIT" "$left" >> "$GITHUB_OUTPUT"
 
   measure:
     needs: plan
@@ -47,32 +57,31 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        worker: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]
+        worker: ${{ fromJSON(needs.plan.outputs.workers) }}
     steps:
-      - name: Skip workers past the requested count
-        id: gate
-        run: echo "go=$([ ${{ matrix.worker }} -le ${{ github.event.inputs.workers || '20' }} ] && echo yes || echo no)" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v4
-        if: steps.gate.outputs.go == 'yes'
       - uses: actions/setup-python@v5
-        if: steps.gate.outputs.go == 'yes'
         with:
           python-version: '3.12'
           cache: pip
-      - if: steps.gate.outputs.go == 'yes'
-        run: pip install --quiet -r requirements.txt
+      - run: pip install --quiet -r requirements.txt
       - name: Measure courses for 50 minutes, three at a time
-        if: steps.gate.outputs.go == 'yes'
         env:
           TREE_INGEST_URL: https://pnnmivwkkusfprduseex.supabase.co/functions/v1/tree-ingest
         run: |
-          for i in 1 2 3; do python tree_heights.py --minutes 50 & done
-          wait
+          pids=()
+          for i in 1 2 3; do
+            python tree_heights.py --minutes 50 &
+            pids+=("$!")
+          done
+          failed=0
+          for pid in "${pids[@]}"; do wait "$pid" || failed=1; done
+          exit "$failed"
 
   # Start the next run straight away while courses are still waiting (scheduled runs are often late or skipped).
   next:
     needs: [plan, measure]
-    if: always() && github.ref == 'refs/heads/main' && needs.plan.outputs.left != '0'
+    if: success() && github.ref == 'refs/heads/main' && needs.plan.outputs.left != '0'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -83,8 +92,10 @@ jobs:
       - name: Start the next run if courses remain
         env:
           TREE_INGEST_URL: https://pnnmivwkkusfprduseex.supabase.co/functions/v1/tree-ingest
+          LIMIT: ${{ inputs.workers || '20' }}
+          BEFORE: ${{ needs.plan.outputs.left }}
           GH_TOKEN: ${{ github.token }}
         run: |
           LEFT=$(python tree_heights.py --left)
           echo "courses waiting: $LEFT"
-          if [ "$LEFT" -gt 0 ]; then gh workflow run tree-heights.yml --ref main -f workers=20; fi
+          if [[ "$LEFT" -gt 0 && "$LEFT" -lt "$BEFORE" ]]; then gh workflow run tree-heights.yml --ref main -f workers="$LIMIT"; fi
