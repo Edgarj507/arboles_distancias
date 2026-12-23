@@ -17,7 +17,6 @@ on:
 permissions:
   contents: read
   id-token: write
-  actions: write # to start the next run while courses remain
 
 concurrency:
   group: tree-heights
@@ -80,6 +79,10 @@ jobs:
 
   # Start the next run straight away while courses are still waiting (scheduled runs are often late or skipped).
   next:
+    permissions:
+      contents: read
+      id-token: write
+      actions: write
     needs: [plan, measure]
     if: success() && github.ref == 'refs/heads/main' && needs.plan.outputs.left != '0'
     runs-on: ubuntu-latest

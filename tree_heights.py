@@ -145,7 +145,7 @@ def halve(a, how):
         return how(how(b, axis=3), axis=1)
 
 
-def course_map(w, s, e, n, projects, greens=()):
+def course_map(w, s, e, n, projects, greens=(), *, grid_only=False):
     """The course's maps, newest survey first, older ones filling what it missed:
     tree heights at 1 m; ground at 0.5 m where the survey is dense enough (DENSE ground returns per m2), else 1 m;
     and ground at 0.5 m on the greens whatever the survey."""
@@ -195,7 +195,11 @@ def course_map(w, s, e, n, projects, greens=()):
     density = hits / max(seen_cells * 0.25, 1)          # ground returns per square metre where we have points
     out = {'trees': (trees, bx, k), 'used': used, 'cover': cover, 'density': round(density, 1),
            'water': (water_map(got_ground, got_any), bx, k)}
-    if density >= DENSE:
+    if grid_only:
+        # The dataset has both resolutions throughout. Selection happens downstream.
+        out['ground'] = (halve(fine, np.nanmean), bx, k)
+        out['greens'] = (fine, bx, cell)
+    elif density >= DENSE:
         out['ground'] = (fine, bx, cell)
     else:
         out['ground'] = (halve(fine, np.nanmean), bx, k)
@@ -278,11 +282,13 @@ class Service:
         r.raise_for_status()
         return r.json()['value']
 
-    def call(self, body=None, params=None, data=None):
+    def call(self, body=None, params=None, data=None, ticket=None):
         # A dropped connection or a busy server is tried again (four tries) rather than ending the worker.
         for attempt in range(4):
             try:
-                headers = {'Authorization': 'Bearer ' + self.token()}
+                headers = {'Authorization': 'Bearer ' + self.token(), 'X-Grid-Version': '1'}
+                if ticket:
+                    headers['X-Grid-Ticket'] = ticket
                 if data is not None:
                     headers['Content-Type'] = 'image/tiff'
                     r = session.post(self.url + '?' + urllib.parse.urlencode(params), data=data, headers=headers, timeout=120)
@@ -290,7 +296,8 @@ class Service:
                     r = session.post(self.url, json=body, headers=headers, timeout=60)
                 if r.status_code >= 500 and attempt < 3:
                     raise requests.ConnectionError(f'server {r.status_code}')
-                r.raise_for_status()
+                if not r.ok:
+                    raise RuntimeError(f'dataset service status {r.status_code}')
                 return r.json()
             except (requests.ConnectionError, requests.Timeout):
                 if attempt == 3:
@@ -330,38 +337,45 @@ def main():
     while time.time() < stop:
         try:
             jobs = svc.call({'action': 'next', 'n': 1})['jobs']
-        except Exception:
+        except (requests.ConnectionError, requests.Timeout):
             time.sleep(30)
             continue
         if not jobs:
             break
         j = jobs[0]
+        if set(j) != {'w', 's', 'e', 'n', 'ticket'} or not j['ticket']:
+            raise ValueError('unexpected grid format')
+        ticket = j['ticket']
         try:
-            m = course_map(j['w'], j['s'], j['e'], j['n'], projects, j.get('greens') or ())
+            m = course_map(j['w'], j['s'], j['e'], j['n'], projects, grid_only=True)
             used, cover = m['used'], m['cover']
             if cover < 0.05:
-                svc.call({'action': 'finish', 'course_id': j['course_id'], 'state': 'none', 'note': 'no point cloud here'})
+                svc.call({'action': 'finish', 'state': 'none'}, ticket=ticket)
                 none += 1
                 continue
             # Ground first: the tree file finishes the course.
-            svc.call(params={'course': j['course_id'], 'kind': 'ground'}, data=ground_bytes(*m['ground']))
-            if 'greens' in m:
-                svc.call(params={'course': j['course_id'], 'kind': 'greens'}, data=ground_bytes(*m['greens']))
+            fine = ground_bytes(*m['greens'])
+            coarse = ground_bytes(*m['ground'])
+            if max(len(fine), len(coarse)) > 20_000_000:
+                raise ValueError('grid too large')
+            svc.call(params={'kind': 'ground'}, data=coarse, ticket=ticket)
+            svc.call(params={'kind': 'greens'}, data=fine, ticket=ticket)
             try:  # the water map is extra: a refusal never fails the course
-                svc.call(params={'course': j['course_id'], 'kind': 'water'}, data=water_bytes(*m['water']))
+                svc.call(params={'kind': 'water'}, data=water_bytes(*m['water']), ticket=ticket)
             except Exception:
                 pass
-            svc.call(params={'course': j['course_id'], 'project': used[0], 'year': year_of(used[0]), 'cover': round(cover, 3)},
+            svc.call(params={'kind': 'tree', 'project': used[0], 'year': year_of(used[0]), 'cover': round(cover, 3)}, ticket=ticket,
                      data=tiff_bytes(*m['trees']))
             done += 1
         except Exception as err:  # the course goes back in line; after three tries it is left as failed
             failed += 1
             try:
-                svc.call({'action': 'finish', 'course_id': j['course_id'], 'state': 'waiting', 'note': type(err).__name__ + ': ' + str(err)[:200]})
+                svc.call({'action': 'finish', 'state': 'waiting'}, ticket=ticket)
             except Exception:
                 pass
     # Counts only: course names stay out of this public log.
     print(f'measured {done}, no point cloud {none}, failed {failed}')
+    return int(failed > 0)
 
 
 if __name__ == '__main__':
