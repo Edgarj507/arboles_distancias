@@ -1,0 +1,61 @@
+# Samples public-domain USGS NAIP 0.5 m RGB+NIR chips around public OpenStreetMap golf features across parallel US state runners.
+# Uploads anonymous compressed .npz datasets as short-lived workflow artifacts (no course names, no OSM IDs, no proprietary code).
+name: NAIP green sample
+on:
+  workflow_dispatch:
+    inputs:
+      states:
+        description: 'US states, comma separated (Geofabrik names)'
+        default: 'arizona,colorado,connecticut,florida,georgia,illinois,indiana,iowa,kansas,kentucky,maryland,massachusetts,michigan,minnesota,missouri,nevada,new-jersey,north-carolina,ohio,oregon,south-carolina,tennessee,utah,virginia,wisconsin'
+      greens_per_state:
+        description: 'Target real green chips per state'
+        default: '90'
+      negatives_per_state:
+        description: 'Target verified non-green chips per state'
+        default: '20'
+permissions:
+  contents: read
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      states: ${{ steps.s.outputs.states }}
+      greens: ${{ steps.s.outputs.greens }}
+      negatives: ${{ steps.s.outputs.negatives }}
+    steps:
+      - id: s
+        env:
+          STATES: ${{ github.event.inputs.states }}
+          GREENS: ${{ github.event.inputs.greens_per_state }}
+          NEGATIVES: ${{ github.event.inputs.negatives_per_state }}
+        run: |
+          echo "states=$(printf '%s' "$STATES" | tr -cd 'a-z,-' | python3 -c 'import sys,json;print(json.dumps([s for s in sys.stdin.read().split(",") if s][:35]))')" >> "$GITHUB_OUTPUT"
+          echo "greens=$(printf '%s' "${GREENS:-90}" | tr -cd '0-9')" >> "$GITHUB_OUTPUT"
+          echo "negatives=$(printf '%s' "${NEGATIVES:-20}" | tr -cd '0-9')" >> "$GITHUB_OUTPUT"
+  sample:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        state: ${{ fromJson(needs.plan.outputs.states) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install --quiet osmium==4.4.0 shapely==2.2.0 requests pillow numpy
+      - name: Download the state
+        run: curl --fail --silent --show-error --location --retry 6 --retry-delay 30 --retry-connrefused --retry-all-errors -o state.osm.pbf "https://download.geofabrik.de/north-america/us/${{ matrix.state }}-latest.osm.pbf"
+      - name: Extract public OSM courses
+        run: python3 course_copy/build_course_copy.py state.osm.pbf courses.ndjson.gz --state "${{ matrix.state }}"
+      - name: Sample USGS NAIP chips
+        run: python3 tools/naip_green_sample.py courses.ndjson.gz "naip-${{ matrix.state }}.npz" --state "${{ matrix.state }}" --greens "${{ needs.plan.outputs.greens }}" --negatives "${{ needs.plan.outputs.negatives }}" --workers 8
+      - name: Upload state dataset artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: naip-${{ matrix.state }}
+          path: naip-${{ matrix.state }}.npz
+          retention-days: 7
+          if-no-files-found: error
