@@ -9,11 +9,11 @@ permissions:
 jobs:
   sample:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 50
     strategy:
       fail-fast: false
       matrix:
-        state: [connecticut, maryland, massachusetts, iowa, kentucky, wisconsin, south-carolina, oregon]
+        state: [massachusetts]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -26,6 +26,7 @@ jobs:
         run: python3 course_copy/build_course_copy.py state.osm.pbf courses.ndjson.gz --state "${{ matrix.state }}"
       - run: python3 tools/public_feature_sample.py courses.ndjson.gz features.npz
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: features-${{ matrix.state }}
           path: features.npz
