@@ -305,7 +305,26 @@ class Service:
                 time.sleep(5 * 2 ** attempt)
 
 
+def failure_category(err):
+    """Only fixed categories are safe in public logs. Never print URLs or ticket details."""
+    if isinstance(err, requests.Timeout):
+        return 'timeout'
+    if isinstance(err, requests.ConnectionError):
+        return 'network_or_busy'
+    if isinstance(err, ValueError):
+        if str(err) == 'course area too large':
+            return 'cell_limit'
+        if str(err) == 'grid too large':
+            return 'file_limit'
+    if isinstance(err, RuntimeError):
+        for status in (400, 401, 403, 409, 413, 429):
+            if str(err) == f'dataset service status {status}':
+                return f'http_{status}'
+    return 'other'
+
+
 def main():
+    failures = {}
     ap = argparse.ArgumentParser()
     ap.add_argument('--minutes', type=float, default=50)
     ap.add_argument('--box', type=float, nargs=4, metavar=('W', 'S', 'E', 'N'))
@@ -369,12 +388,16 @@ def main():
             done += 1
         except Exception as err:  # the course goes back in line; after three tries it is left as failed
             failed += 1
+            category = failure_category(err)
+            failures[category] = failures.get(category, 0) + 1
             try:
                 svc.call({'action': 'finish', 'state': 'waiting'}, ticket=ticket)
             except Exception:
                 pass
     # Counts only: course names stay out of this public log.
     print(f'measured {done}, no point cloud {none}, failed {failed}')
+    if failures:
+        print('Failure counts:', sorted(failures.items()))
     return int(failed > 0)
 
 
