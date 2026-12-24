@@ -18,6 +18,9 @@ The output is a GeoTIFF in Web Mercator, one byte per pixel: height in quarter m
 
 The point clouds are public-domain data from the U.S. Geological Survey 3D Elevation Program.
 
+Where USGS has no point cloud, surveys from 2010 on in NOAA's Digital Coast (`s3://noaa-nos-coastal-lidar-pds`) are read instead.
+`noaa_surveys.geojson` lists them; refresh it with `python noaa_surveys.py > noaa_surveys.geojson`.
+
 ## Course copy
 
 `course_copy/` builds a copy of OpenStreetMap's golf data from the Geofabrik country extracts

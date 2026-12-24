@@ -18,12 +18,15 @@ import laspy
 import numpy as np
 import rasterio
 import requests
+from pyproj import Transformer
 from rasterio.transform import from_origin
 from scipy import ndimage
 from shapely.geometry import box as shape_box, shape
 
 BUCKET = 'https://s3-us-west-2.amazonaws.com/usgs-lidar-public/'
 PROJECT_LIST = 'https://raw.githubusercontent.com/hobu/usgs-lidar/master/boundaries/resources.geojson'
+NOAA_BUCKET = 'https://noaa-nos-coastal-lidar-pds.s3.amazonaws.com/'
+NOAA_SINCE = 2010
 AUDIENCE = 'exclusive-golf-tree-ingest'
 R = 6378137.0
 PAD_M = 60            # read this far past the course's outline
@@ -58,15 +61,26 @@ def merc(lng, lat):
 
 
 def year_of(name):
+    if name.startswith('NOAA_'):   # NOAA_<survey number>_<year>: the number can look like a year
+        return int(name[-4:])
     years = re.findall(r'(?:19|20)\d\d', name)
     return int(max(years)) if years else 0
+
+
+def noaa_surveys():
+    """NOAA's surveys (noaa_surveys.py makes the list). Older ones are left out: trees grow and greens get rebuilt."""
+    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'noaa_surveys.geojson')) as f:
+        found = [(q['properties'], q['geometry']) for q in json.load(f)['features']]
+    return [(p['name'], shape(g), NOAA_BUCKET + p['path'], p['epsg']) for p, g in found if year_of(p['name']) >= NOAA_SINCE]
 
 
 class Ept:
     """One survey's Entwine Point Tiles: an octree of LAZ files, read only where it meets a box."""
 
-    def __init__(self, name):
-        self.base = BUCKET + name + '/'
+    def __init__(self, name, base=None, epsg=None):
+        self.base = base or BUCKET + name + '/'
+        # USGS tiles are already in Web Mercator; NOAA's are in metres in the survey's own projection.
+        self.to_mercator = Transformer.from_crs(epsg, 3857, always_xy=True) if epsg else None
         info = get(self.base + 'ept.json')
         if not info:
             raise LookupError('no index')
@@ -78,6 +92,8 @@ class Ept:
         self.hier.update(json.loads(get(self.base + f'ept-hierarchy/{key}.json')))
 
     def nodes(self, bx):
+        if self.to_mercator:
+            bx = self.to_mercator.transform_bounds(*bx, direction='INVERSE')
         b0 = self.info['bounds']
         todo, out = ['0-0-0-0'], []
         while todo:
@@ -103,7 +119,10 @@ class Ept:
                 if not raw:
                     raise RuntimeError('survey unavailable')
                 las = laspy.read(io.BytesIO(raw))
-                yield np.asarray(las.x), np.asarray(las.y), np.asarray(las.z), np.asarray(las.classification)
+                x, y = np.asarray(las.x), np.asarray(las.y)
+                if self.to_mercator:
+                    x, y = self.to_mercator.transform(x, y)
+                yield x, y, np.asarray(las.z), np.asarray(las.classification)
 
 
 def measure(ept, bx, cell, shape_):
@@ -162,16 +181,19 @@ def course_map(w, s, e, n, projects, greens=(), *, grid_only=False):
         raise ValueError('course area too large')
     bx = (x0, y0, x0 + nx * cell, y0 + ny * cell)
     area = shape_box(w, s, e, n)
-    found = sorted((p for p in projects if p[1].intersects(area)), key=lambda p: -year_of(p[0]))[:3]
+    # Every USGS survey comes before any NOAA one: NOAA only fills what USGS doesn't cover.
+    order = lambda p: (len(p) > 2, -year_of(p[0]))
+    near = sorted((p for p in projects if p[1].intersects(area)), key=order)
+    found = [p for p in near if len(p) == 2][:3] + [p for p in near if len(p) > 2][:3]
     trees = np.full((ny // 2, nx // 2), np.nan)
     fine = np.full((ny, nx), np.nan)
     got_ground = np.zeros((ny, nx), bool)   # a ground return fell in the 0.5 m cell, before any filling
     got_any = np.zeros((ny, nx), bool)      # any return at all fell in it
     used, hits, seen_cells = [], 0, 0
     survey_errors = 0
-    for name, _ in found:
+    for name, _, *where in found:
         try:
-            ept = Ept(name)
+            ept = Ept(name, *where)
         except Exception:
             survey_errors += 1
             continue
@@ -345,6 +367,7 @@ def main():
         print(Service(os.environ['TREE_INGEST_URL']).call({'action': 'left'})['left'])
         return
     projects = [(f['properties']['name'], shape(f['geometry'])) for f in json.loads(get(PROJECT_LIST))['features']]
+    projects += noaa_surveys()
     if a.box:
         t = time.time()
         m = course_map(*a.box, projects)
