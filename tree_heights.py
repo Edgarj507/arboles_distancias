@@ -100,9 +100,10 @@ class Ept:
         keys = self.nodes(bx)
         with ThreadPoolExecutor(8) as pool:
             for raw in pool.map(lambda k: get(self.base + f'ept-data/{k}.laz'), keys):
-                if raw:
-                    las = laspy.read(io.BytesIO(raw))
-                    yield np.asarray(las.x), np.asarray(las.y), np.asarray(las.z), np.asarray(las.classification)
+                if not raw:
+                    raise RuntimeError('survey unavailable')
+                las = laspy.read(io.BytesIO(raw))
+                yield np.asarray(las.x), np.asarray(las.y), np.asarray(las.z), np.asarray(las.classification)
 
 
 def measure(ept, bx, cell, shape_):
@@ -167,10 +168,12 @@ def course_map(w, s, e, n, projects, greens=(), *, grid_only=False):
     got_ground = np.zeros((ny, nx), bool)   # a ground return fell in the 0.5 m cell, before any filling
     got_any = np.zeros((ny, nx), bool)      # any return at all fell in it
     used, hits, seen_cells = [], 0, 0
+    survey_errors = 0
     for name, _ in found:
         try:
             ept = Ept(name)
         except Exception:
+            survey_errors += 1
             continue
         ground, top, seen, h = measure(ept, bx, cell, (ny, nx))
         got_ground |= np.isfinite(ground)
@@ -192,6 +195,8 @@ def course_map(w, s, e, n, projects, greens=(), *, grid_only=False):
         if np.isnan(trees).mean() < 0.05:
             break
     cover = float((~np.isnan(trees)).mean())
+    if cover < 0.05 and survey_errors:
+        raise RuntimeError('survey unavailable')
     density = hits / max(seen_cells * 0.25, 1)          # ground returns per square metre where we have points
     out = {'trees': (trees, bx, k), 'used': used, 'cover': cover, 'density': round(density, 1),
            'water': (water_map(got_ground, got_any), bx, k)}
@@ -294,11 +299,14 @@ class Service:
                     r = session.post(self.url + '?' + urllib.parse.urlencode(params), data=data, headers=headers, timeout=120)
                 else:
                     r = session.post(self.url, json=body, headers=headers, timeout=60)
-                if r.status_code >= 500 and attempt < 3:
+                if (r.status_code == 429 or r.status_code >= 500) and attempt < 3:
                     raise requests.ConnectionError(f'server {r.status_code}')
                 if not r.ok:
                     raise RuntimeError(f'dataset service status {r.status_code}')
-                return r.json()
+                result = r.json()
+                if result.get('ok') is False:
+                    raise RuntimeError('dataset service status 409')
+                return result
             except (requests.ConnectionError, requests.Timeout):
                 if attempt == 3:
                     raise
@@ -317,6 +325,8 @@ def failure_category(err):
         if str(err) == 'grid too large':
             return 'file_limit'
     if isinstance(err, RuntimeError):
+        if str(err) == 'survey unavailable':
+            return 'survey'
         for status in (400, 401, 403, 409, 413, 429):
             if str(err) == f'dataset service status {status}':
                 return f'http_{status}'
@@ -391,7 +401,7 @@ def main():
             category = failure_category(err)
             failures[category] = failures.get(category, 0) + 1
             try:
-                svc.call({'action': 'finish', 'state': 'waiting'}, ticket=ticket)
+                svc.call({'action': 'finish', 'state': 'waiting', 'reason': category}, ticket=ticket)
             except Exception:
                 pass
     # Counts only: course names stay out of this public log.
@@ -403,3 +413,4 @@ def main():
 
 if __name__ == '__main__':
     sys.exit(main())
+

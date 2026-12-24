@@ -5,7 +5,7 @@ name: Tree heights
 on:
   push:
     branches: [main]
-    paths: ['.github/workflows/tree-heights.yml']
+    paths: ['.github/workflows/tree-heights.yml', 'tree_heights.py']
   schedule:
     - cron: '7,22,37,52 * * * *' # every 15 minutes; workers start only when courses are waiting
   workflow_dispatch:
@@ -23,7 +23,7 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  # One small job asks how many courses are waiting, so an empty queue costs one short job rather than twenty.
+  # One small job asks how many courses are waiting, so an empty queue costs one short job instead of thirty.
   plan:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
