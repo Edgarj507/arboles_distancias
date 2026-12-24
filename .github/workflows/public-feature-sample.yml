@@ -1,0 +1,33 @@
+name: Public golf feature imagery
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/public-feature-sample.yml']
+permissions:
+  contents: read
+jobs:
+  sample:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        state: [connecticut, maryland, massachusetts, iowa, kentucky, wisconsin, south-carolina, oregon]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install --quiet osmium==4.4.0 shapely==2.2.0 requests pillow numpy
+      - name: Download the state
+        run: curl --fail --silent --show-error --location --retry 6 --retry-delay 30 --retry-connrefused --retry-all-errors -o state.osm.pbf "https://download.geofabrik.de/north-america/us/${{ matrix.state }}-latest.osm.pbf"
+      - name: Extract public OSM courses
+        run: python3 course_copy/build_course_copy.py state.osm.pbf courses.ndjson.gz --state "${{ matrix.state }}"
+      - run: python3 tools/public_feature_sample.py courses.ndjson.gz features.npz
+      - uses: actions/upload-artifact@v4
+        with:
+          name: features-${{ matrix.state }}
+          path: features.npz
+          retention-days: 3
+          if-no-files-found: error

@@ -236,9 +236,13 @@ def extract_candidates(ndjson_gz: str, max_per_course: int, max_neg_per_course: 
                     g_lat = clat - cent.y / M_PER_DEG
                     g_lng = clng + cent.x / (M_PER_DEG * cos_c)
                     green_polys.append((poly, pts, area, g_lat, g_lng))
-                elif g_tag == 'tee' and len(pts) >= 3:
-                    la = sum(p[0] for p in pts) / len(pts)
-                    lo = sum(p[1] for p in pts) / len(pts)
+                elif g_tag == 'tee' and len(pts) >= 4 and pts[0] == pts[-1]:
+                    poly = Polygon(pts)
+                    if not poly.is_valid or not poly.contains(poly.centroid):
+                        continue
+                    if not 12 <= poly.area * M_PER_DEG**2 * cos_c <= 1200:
+                        continue
+                    la, lo = poly.centroid.coords[0]
                     tee_centers.append((la, lo))
 
             greens_valid_total += len(green_polys)
