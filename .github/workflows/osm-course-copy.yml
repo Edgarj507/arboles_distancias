@@ -3,6 +3,9 @@
 name: OpenStreetMap course copy
 
 on:
+  push:
+    branches: [main]
+    paths: ['course_copy/upload_point_pilot.py']
   schedule:
     - cron: '17 9 1,15 * *' # twice a month, the 1st and 15th at 09:17 UTC
   workflow_dispatch:
@@ -31,7 +34,7 @@ jobs:
     steps:
       - id: pick
         env:
-          WANT: ${{ github.event.inputs.states || 'all' }}
+          WANT: ${{ github.event_name == 'push' && 'minnesota' || github.event.inputs.states || 'all' }}
         run: |
           ALL="alabama alaska arizona arkansas california colorado connecticut delaware district-of-columbia florida georgia hawaii idaho illinois indiana iowa kansas kentucky louisiana maine maryland massachusetts michigan minnesota mississippi missouri montana nebraska nevada new-hampshire new-jersey new-mexico new-york north-carolina north-dakota ohio oklahoma oregon pennsylvania rhode-island south-carolina south-dakota tennessee texas utah vermont virginia washington west-virginia wisconsin wyoming"
           WARM="kentucky ohio texas nevada california florida minnesota alabama arizona georgia hawaii louisiana mississippi new-mexico north-carolina south-carolina"
@@ -66,15 +69,20 @@ jobs:
       - name: Download the state's OpenStreetMap extract
         run: curl --fail --silent --show-error --location --retry 6 --retry-delay 30 --retry-connrefused --retry-all-errors -o state.osm.pbf "https://download.geofabrik.de/$(case "${{ matrix.state }}" in */*) echo "${{ matrix.state }}";; *) echo "north-america/us/${{ matrix.state }}";; esac)-latest.osm.pbf"
       - name: Inventory public golf IDs
-        if: inputs.audit_ids
+        if: inputs.audit_ids || github.event_name == 'push'
         run: python3 course_copy/golf_inventory.py state.osm.pbf golf-ids.ndjson.gz
       - uses: actions/upload-artifact@v4
-        if: inputs.audit_ids
+        if: inputs.audit_ids || github.event_name == 'push'
         with:
           name: golf-ids-${{ strategy.job-index }}
           path: golf-ids.ndjson.gz
           retention-days: 7
+      - name: Upload Minnesota point-only pilot
+        if: github.event_name == 'push'
+        run: python3 course_copy/upload_point_pilot.py golf-ids.ndjson.gz "https://pnnmivwkkusfprduseex.supabase.co/functions/v1/osm-ingest"
       - name: Build the course copy
+        if: github.event_name != 'push'
         run: python3 course_copy/build_course_copy.py state.osm.pbf courses.ndjson.gz --state "$(basename "${{ matrix.state }}")"
       - name: Send it to our database
+        if: github.event_name != 'push'
         run: python3 course_copy/upload_course_copy.py courses.ndjson.gz "https://pnnmivwkkusfprduseex.supabase.co/functions/v1/osm-ingest"
