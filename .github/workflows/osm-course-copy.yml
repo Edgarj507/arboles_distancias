@@ -7,6 +7,10 @@ on:
     - cron: '17 9 1,15 * *' # twice a month, the 1st and 15th at 09:17 UTC
   workflow_dispatch:
     inputs:
+      audit_ids:
+        description: 'Export public OSM golf IDs, including point-only courses'
+        type: boolean
+        default: false
       states:
         description: 'States to refresh (Geofabrik names, space separated), "priority" for the warm states, "all", "world" for the countries outside the US, \"rest\" for the rest of the world, \"more\" for the lidar places plus the rest, or Geofabrik paths such as asia/japan'
         default: all
@@ -61,6 +65,15 @@ jobs:
       - run: pip install --quiet osmium==4.4.0 shapely==2.2.0
       - name: Download the state's OpenStreetMap extract
         run: curl --fail --silent --show-error --location --retry 6 --retry-delay 30 --retry-connrefused --retry-all-errors -o state.osm.pbf "https://download.geofabrik.de/$(case "${{ matrix.state }}" in */*) echo "${{ matrix.state }}";; *) echo "north-america/us/${{ matrix.state }}";; esac)-latest.osm.pbf"
+      - name: Inventory public golf IDs
+        if: inputs.audit_ids
+        run: python3 course_copy/golf_inventory.py state.osm.pbf golf-ids.ndjson.gz
+      - uses: actions/upload-artifact@v4
+        if: inputs.audit_ids
+        with:
+          name: golf-ids-${{ strategy.job-index }}
+          path: golf-ids.ndjson.gz
+          retention-days: 7
       - name: Build the course copy
         run: python3 course_copy/build_course_copy.py state.osm.pbf courses.ndjson.gz --state "$(basename "${{ matrix.state }}")"
       - name: Send it to our database
